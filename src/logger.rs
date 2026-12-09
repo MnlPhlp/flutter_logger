@@ -39,11 +39,17 @@ pub trait LogSink: Send + Sync {
 /// initialize a stream to pass log events to dart/flutter
 pub fn init(s: impl LogSink + 'static) {
     let _ = START.set(time::Instant::now());
-    let mut logger = match LOGGER.write() {
-        Ok(val) => val,
-        Err(val) => val.into_inner(),
+    // Drop the previous sink after releasing the write lock. Its Drop
+    // implementation (such as flutter_rust_bridge StreamSinkCloser) can emit
+    // log::warn! on a closed isolate port and self-deadlock on LOGGER.read().
+    let previous = {
+        let mut logger = match LOGGER.write() {
+            Ok(val) => val,
+            Err(val) => val.into_inner(),
+        };
+        logger.replace(Box::new(s))
     };
-    *logger = Some(Box::new(s));
+    drop(previous);
     #[cfg(feature = "panic")]
     std::panic::set_hook(Box::new(|p| log::error!("panic occured: {p:?}")));
 }

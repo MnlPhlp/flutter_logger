@@ -83,7 +83,7 @@ macro_rules! flutter_logger_init {
             for frb_generated::StreamSink<flutter_logger::LogEntry>
         {
             fn send(&self, entry: flutter_logger::LogEntry) {
-                self.add(entry).unwrap();
+                let _ = self.add(entry);
             }
         }
 
