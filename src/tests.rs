@@ -1,11 +1,15 @@
 use std::{
     process::Command,
-    sync::{Arc, Mutex},
+    sync::{mpsc, Arc, Mutex, PoisonError},
+    thread,
+    time::Duration,
 };
 
-use log::info;
+use log::{info, warn};
 
 use crate::{logger::LogSink, LogEntry};
+
+static TEST_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Default, Clone)]
 struct TestLogSink {
@@ -20,8 +24,21 @@ impl LogSink for TestLogSink {
     }
 }
 
+struct LoggingOnDropSink;
+
+impl LogSink for LoggingOnDropSink {
+    fn send(&self, _entry: LogEntry) {}
+}
+
+impl Drop for LoggingOnDropSink {
+    fn drop(&mut self) {
+        warn!("old sink dropped");
+    }
+}
+
 #[test]
 fn test_log_crate_macros() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let sink = TestLogSink::default();
     crate::init(sink.clone(), log::LevelFilter::Trace).unwrap();
 
@@ -31,6 +48,27 @@ fn test_log_crate_macros() {
     let msg = sink.last_arg.lock().unwrap().as_ref().unwrap().clone();
     assert!(msg.msg == "info log");
     assert!(msg.lbl == "tests");
+}
+
+#[test]
+fn test_reinit_drop_logs_without_deadlock() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    crate::init(LoggingOnDropSink, log::LevelFilter::Trace).unwrap();
+
+    let new_sink = TestLogSink::default();
+    let new_sink_for_thread = new_sink.clone();
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        crate::init(new_sink_for_thread, log::LevelFilter::Trace).unwrap();
+        let _ = tx.send(());
+    });
+
+    rx.recv_timeout(Duration::from_secs(2))
+        .expect("reinitializing logger deadlocked while dropping previous sink");
+
+    assert_eq!(*new_sink.calls.lock().unwrap(), 1);
+    let msg = new_sink.last_arg.lock().unwrap().as_ref().unwrap().clone();
+    assert_eq!(msg.msg, "old sink dropped");
 }
 
 #[test]
